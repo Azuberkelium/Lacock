@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Lacock Village Explorer</title>
+    <!-- 8 3! (Hello Zubi!) -->
+
+    <!-- Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Leaflet CSS for Map -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
+    
+    <style>
+        body, html { margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden; background-color: #f4f4f5; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #map { height: 100vh; width: 100vw; z-index: 1; }
+        
+        /* UI Layers */
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1000; overflow: hidden; }
+        .interactive { pointer-events: auto; }
+
+        /* Custom Markers */
+        .user-marker {
+            background-color: #3b82f6; border: 3px solid white; border-radius: 50%;
+            box-shadow: 0 0 15px rgba(59, 130, 246, 0.8); width: 24px !important; height: 24px !important;
+            animation: pulse 2s infinite;
+        }
+        .poi-marker {
+            font-size: 28px; text-align: center; line-height: 1; filter: drop-shadow(0px 4px 4px rgba(0,0,0,0.4));
+            transition: transform 0.2s;
+        }
+        .poi-marker.active { transform: scale(1.4) translateY(-5px); z-index: 1000 !important; }
+
+        @keyframes pulse {
+            0% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.7); }
+            70% { box-shadow: 0 0 0 15px rgba(59, 130, 246, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
+        }
+
+        /* Bottom Sheet Modal */
+        #bottom-sheet {
+            transform: translateY(100%);
+            transition: transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+        #bottom-sheet.open { transform: translateY(0); }
+
+        /* Custom Slider Styling */
+        input[type=range] {
+            -webkit-appearance: none; width: 100%; background: transparent; height: 40px; border-radius: 20px;
+            background-color: #e5e7eb; position: relative; overflow: hidden; outline: none; box-shadow: inset 0 2px 4px rgba(0,0,0,0.1);
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none; height: 36px; width: 36px; border-radius: 50%;
+            background: #8b5cf6; cursor: pointer; margin-top: 2px; margin-left: 2px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.3); transition: transform 0.1s;
+        }
+        input[type=range]::-webkit-slider-thumb:active { transform: scale(0.9); }
+        
+        .secret-fact {
+            max-height: 0; opacity: 0; overflow: hidden;
+            transition: max-height 0.5s ease, opacity 0.5s ease, padding 0.5s ease;
+        }
+        .secret-fact.revealed { max-height: 250px; opacity: 1; padding-top: 1rem; padding-bottom: 0.5rem; }
+
+        .slider-text {
+            position: absolute; width: 100%; text-align: center; line-height: 40px; pointer-events: none;
+            color: #6b7280; font-weight: 600; transition: opacity 0.3s;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="map"></div>
+
+    <div id="ui-layer" class="flex flex-col justify-between">
+        
+        <!-- Top HUD (Navigation Mode) -->
+        <div class="p-4 pt-6 interactive pointer-events-none">
+            <div id="nav-hud" class="bg-white/95 backdrop-blur-md p-4 rounded-2xl shadow-xl border border-gray-100 hidden transform transition-all duration-300 translate-y-[-20px] opacity-0 interactive">
+                <div class="flex justify-between items-center">
+                    <div>
+                        <p class="text-xs font-bold text-gray-500 uppercase tracking-wider">Guiding to</p>
+                        <h2 id="nav-target-name" class="text-lg font-extrabold text-gray-800">Target Name</h2>
+                    </div>
+                    <div class="text-right">
+                        <p class="text-xs font-bold text-gray-500 uppercase tracking-wider">Distance</p>
+                        <h2 id="nav-distance" class="text-xl font-black text-blue-600">-- m</h2>
+                    </div>
+                </div>
+                <button onclick="stopGuiding()" class="mt-3 w-full bg-red-100 text-red-600 py-2 rounded-xl font-bold text-sm active:bg-red-200 transition-colors">
+                    Stop Guide
+                </button>
+            </div>
+            
+            <!-- Global Status -->
+            <div id="status-chip" class="inline-block mt-2 bg-gray-800/80 text-white px-4 py-2 rounded-full text-xs font-semibold shadow-md backdrop-blur-sm transition-colors duration-300 interactive">
+                Waiting for GPS...
+            </div>
+        </div>
+
+        <!-- Bottom Info Sheet -->
+        <div id="bottom-sheet" class="interactive bg-white w-full rounded-t-3xl shadow-[0_-10px_40px_rgba(0,0,0,0.15)] flex flex-col max-h-[85vh]">
+            <div class="w-full flex justify-center pt-3 pb-1" onclick="closeSheet()">
+                <div class="w-12 h-1.5 bg-gray-300 rounded-full"></div>
+            </div>
+            
+            <div class="px-6 pb-8 pt-2 overflow-y-auto">
+                <div class="flex items-center gap-4 mb-3">
+                    <div id="sheet-icon" class="text-5xl bg-gray-100 p-3 rounded-2xl shadow-inner">🏛️</div>
+                    <div>
+                        <h2 id="sheet-title" class="text-2xl font-bold text-gray-900 leading-tight">Title</h2>
+                        <p id="sheet-subtitle" class="text-sm font-semibold text-blue-600">Lacock Village</p>
+                    </div>
+                </div>
+                
+                <p id="sheet-desc" class="text-gray-600 text-base leading-relaxed mb-6">
+                    Description goes here.
+                </p>
+
+                <!-- Interactive Slide to Reveal -->
+                <div class="bg-purple-50 rounded-2xl p-4 mb-6 border border-purple-100 shadow-sm relative">
+                    <h3 class="text-xs font-bold text-purple-800 uppercase tracking-wider mb-3">Unlock Secret Fact</h3>
+                    
+                    <div class="relative w-full h-10">
+                        <div id="slider-label" class="slider-text text-sm">Slide to reveal 👉</div>
+                        <input type="range" min="0" max="100" value="0" id="secret-slider">
+                    </div>
+
+                    <div id="secret-content" class="secret-fact text-sm text-purple-900 font-medium leading-relaxed">
+                        <span class="text-lg mr-1 inline-block align-top">✨</span> 
+                        <span id="secret-text" class="inline-block w-[90%]">Secret goes here!</span>
+                    </div>
+                </div>
+
+                <div class="flex gap-3 mt-auto">
+                    <button onclick="closeSheet()" class="flex-1 bg-gray-100 text-gray-700 font-bold py-3.5 rounded-xl active:bg-gray-200 transition-colors">
+                        Close
+                    </button>
+                    <button onclick="startGuiding()" class="flex-2 w-2/3 bg-blue-600 text-white font-bold py-3.5 rounded-xl shadow-lg active:bg-blue-700 transition-colors flex justify-center items-center gap-2">
+                        <span>📍 Guide Me There</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Leaflet JS -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+    
+    <script>
+        // --- LACOCK DATA ---
+        const LACOCK_CENTER = [51.4150, -1.1170]; 
+        
+        // Expanded POI Array (14 Locations!)
+        const POIS = [
+            {
+                id: 'abbey',
+                name: 'Lacock Abbey',
+                type: 'Historic Home',
+                emoji: '🏰',
+                lat: 51.4144, 
+                lng: -1.1155,
+                desc: 'Founded in 1232 as an Augustinian nunnery, it later became a beautiful country house showcasing varying architectural styles over the centuries.',
+                secret: 'The Abbey cloisters were used as Hogwarts classrooms and corridors in the Harry Potter films! Quirrell’s Defense Against the Dark Arts class was filmed here.'
+            },
+            {
+                id: 'barn',
+                name: 'The Tithe Barn',
+                type: 'Medieval Architecture',
+                emoji: '🌾',
+                lat: 51.4158, 
+                lng: -1.1180,
+                desc: 'A magnificent 14th-century barn. Historically, tenants would pay one-tenth (a tithe) of their produce as rent, which was stored right here.',
+                secret: 'Look up inside! It features a massive "cruck-framed" roof, made from huge, naturally curved timber beams resting directly on the ground.'
+            },
+            {
+                id: 'church',
+                name: 'St Cyriac\'s Church',
+                type: 'Place of Worship',
+                emoji: '⛪',
+                lat: 51.4155, 
+                lng: -1.1171,
+                desc: 'The historic village church. While much of it was rebuilt in the 15th century, elements of the original Norman structure remain.',
+                secret: 'Inside is the "Cottage Loaf" brass—a unique 16th-century memorial depicting a wealthy clothier and his wife, alongside their 18 children!'
+            },
+            {
+                id: 'george',
+                name: 'The George Inn',
+                type: 'Historic Pub',
+                emoji: '🍺',
+                lat: 51.4162, 
+                lng: -1.1185,
+                desc: 'One of the oldest continuously licensed pubs in the UK, holding a license since 1361. Perfect for a quick rest.',
+                secret: 'Inside the massive medieval fireplace is an original "Turnspit Dog Wheel." Hundreds of years ago, a specially bred small dog would run inside it to turn the meat roasting over the fire.'
+            },
+            {
+                id: 'museum',
+                name: 'Fox Talbot Museum',
+                type: 'Photography History',
+                emoji: '📸',
+                lat: 51.4142, 
+                lng: -1.1175,
+                desc: 'Located at the Abbey gates, this museum celebrates William Henry Fox Talbot, a brilliant polymath and early pioneer of photography.',
+                secret: 'In 1835, Fox Talbot created the world’s first known photographic negative here—a tiny image of an oriel window at Lacock Abbey.'
+            },
+            {
+                id: 'potter',
+                name: 'Harry Potter\'s House',
+                type: 'Filming Location',
+                emoji: '⚡',
+                lat: 51.4160, 
+                lng: -1.1175, 
+                desc: 'A picturesque, timber-framed house that looks like it is straight out of a fairy tale. A must-see for movie fans.',
+                secret: 'In "Harry Potter and the Philosopher\'s Stone", this house was used as the exterior of James and Lily Potter\'s house in Godric\'s Hollow.'
+            },
+            {
+                id: 'angel',
+                name: 'Sign of the Angel',
+                type: '15th Century Inn',
+                emoji: '👼',
+                lat: 51.4152, 
+                lng: -1.1174,
+                desc: 'A stunning timber-framed building dating back to the 1400s. It features uneven floors, huge oak beams, and roaring log fires.',
+                secret: 'It was used as the Babberton Arms in Harry Potter and the Half-Blood Prince. You might recognize it from the scene where Harry and Dumbledore walk through the village at night!'
+            },
+            {
+                id: 'bakery',
+                name: 'Lacock Bakery',
+                type: 'Traditional Bakery',
+                emoji: '🥐',
+                lat: 51.4150, 
+                lng: -1.1172,
+                desc: 'A charming village bakery serving freshly baked bread, cakes, and traditional pasties right on the historic high street.',
+                secret: 'The bakery building is over 300 years old, and the smell of fresh baking has wafted down this exact same street for generations!'
+            },
+            {
+                id: 'redlion',
+                name: 'The Red Lion',
+                type: 'Georgian Pub',
+                emoji: '🦁',
+                lat: 51.4162, 
+                lng: -1.1165,
+                desc: 'A Georgian public house with a large beer garden, offering a classic British pub experience right in the heart of the village.',
+                secret: 'This pub and the streets around it were heavily featured in the famous 1995 BBC adaptation of Pride and Prejudice starring Colin Firth as Mr. Darcy.'
+            },
+            {
+                id: 'ford',
+                name: 'The Village Ford',
+                type: 'Water Crossing',
+                emoji: '🌊',
+                lat: 51.4138, 
+                lng: -1.1140,
+                desc: 'A traditional river ford where the road crosses the Bide Brook directly through the water. There is a small historic footbridge for walkers.',
+                secret: 'It’s a famous spot for local photographers who wait for cars to drive through and make a huge splash—though sometimes smaller cars get completely stuck!'
+            },
+            {
+                id: 'pottery',
+                name: 'Lacock Pottery',
+                type: 'Local Craft',
+                emoji: '🏺',
+                lat: 51.4148, 
+                lng: -1.1160,
+                desc: 'A working pottery making traditional, handmade ceramics. It operates out of historic village outbuildings.',
+                secret: 'Many of the traditional pots, jugs, and ceramics seen in the background shots of period dramas filmed in Lacock were actually made right here in this shop.'
+            },
+            {
+                id: 'downton',
+                name: 'Downton Abbey Street',
+                type: 'Filming Location',
+                emoji: '🎩',
+                lat: 51.4146, 
+                lng: -1.1167,
+                desc: 'Church Street in Lacock is a perfectly preserved stretch of road with old cottages, lacking any modern TV aerials or visible cables.',
+                secret: 'It was transformed into a bustling 1920s livestock market for the Downton Abbey movie, complete with real sheep and pigs running down the road!'
+            },
+            {
+                id: 'cranford',
+                name: 'Cranford High Street',
+                type: 'Historic Street',
+                emoji: '🏘️',
+                lat: 51.4156, 
+                lng: -1.1168,
+                desc: 'A beautiful medieval street completely untouched by modern architecture. It looks exactly as it did hundreds of years ago.',
+                secret: 'The BBC hit series Cranford (starring Judi Dench) used this street extensively as its main setting, transforming the houses into Victorian shops.'
+            },
+            {
+                id: 'kingjohn',
+                name: 'King John\'s Lodge',
+                type: 'Historic House',
+                emoji: '👑',
+                lat: 51.4153, 
+                lng: -1.1177,
+                desc: 'One of the oldest houses in the village. Legend says King John used it as a hunting lodge when visiting the nearby Royal Forest of Melksham.',
+                secret: 'Some of its interior walls still contain original medieval "wattle and daub"—an ancient building material made from a mixture of woven twigs and mud!'
+            }
+        ];
+
+        // --- STATE ---
+        let map;
+        let userMarker;
+        let userLoc = null;
+        let activePOI = null;
+        let guideLine = null;
+        let isGuiding = false;
+        let markers = {};
+
+        // --- DOM Elements ---
+        const sheet = document.getElementById('bottom-sheet');
+        const sheetTitle = document.getElementById('sheet-title');
+        const sheetSubtitle = document.getElementById('sheet-subtitle');
+        const sheetDesc = document.getElementById('sheet-desc');
+        const sheetIcon = document.getElementById('sheet-icon');
+        const secretText = document.getElementById('secret-text');
+        const secretContent = document.getElementById('secret-content');
+        const secretSlider = document.getElementById('secret-slider');
+        const sliderLabel = document.getElementById('slider-label');
+        
+        const navHud = document.getElementById('nav-hud');
+        const navTargetName = document.getElementById('nav-target-name');
+        const navDistance = document.getElementById('nav-distance');
+        const statusChip = document.getElementById('status-chip');
+
+        // --- INITIALIZATION ---
+        function init() {
+            // Setup Map
+            map = L.map('map', { zoomControl: false }).setView(LACOCK_CENTER, 17);
+            
+            // Using a slightly more detailed, colorful map layer to show the paths better
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '&copy; OpenStreetMap',
+                maxZoom: 19
+            }).addTo(map);
+
+            // Add POI Markers
+            POIS.forEach(poi => {
+                const icon = L.divIcon({
+                    className: 'poi-marker',
+                    html: poi.emoji,
+                    iconSize: [40, 40],
+                    iconAnchor: [20, 40]
+                });
+
+                const marker = L.marker([poi.lat, poi.lng], { icon }).addTo(map);
+                markers[poi.id] = marker;
+
+                marker.on('click', () => openSheet(poi));
+            });
+
+            setupSlider();
+            startTracking();
+        }
+
+        // --- SLIDER LOGIC ---
+        function setupSlider() {
+            secretSlider.addEventListener('input', (e) => {
+                const val = e.target.value;
+                if (val > 85) {
+                    // Revealed!
+                    e.target.value = 100;
+                    secretContent.classList.add('revealed');
+                    sliderLabel.style.opacity = '0';
+                    e.target.style.pointerEvents = 'none'; // Lock it
+                    
+                    // Style change on thumb
+                    const style = document.createElement('style');
+                    style.innerHTML = `input[type=range]::-webkit-slider-thumb { background: #10b981; }`;
+                    document.head.appendChild(style);
+                } else {
+                    sliderLabel.style.opacity = 1 - (val/100);
+                }
+            });
+        }
+
+        function resetSlider() {
+            secretSlider.value = 0;
+            secretSlider.style.pointerEvents = 'auto';
+            secretContent.classList.remove('revealed');
+            sliderLabel.style.opacity = '1';
+            const style = document.createElement('style');
+            style.innerHTML = `input[type=range]::-webkit-slider-thumb { background: #8b5cf6; }`;
+            document.head.appendChild(style);
+        }
+
+        // --- UI LOGIC ---
+        function openSheet(poi) {
+            activePOI = poi;
+            
+            // Highlight marker
+            Object.values(markers).forEach(m => {
+                m.getElement().classList.remove('active');
+                m.setZIndexOffset(0);
+            });
+            markers[poi.id].getElement().classList.add('active');
+            markers[poi.id].setZIndexOffset(1000); // bring to front
+
+            // Populate data
+            sheetTitle.innerText = poi.name;
+            sheetSubtitle.innerText = poi.type;
+            sheetDesc.innerText = poi.desc;
+            sheetIcon.innerText = poi.emoji;
+            secretText.innerText = poi.secret;
+
+            resetSlider();
+            
+            // Pan map slightly up so sheet doesn't cover marker
+            map.flyTo([poi.lat - 0.0007, poi.lng], 18, { duration: 0.5 });
+            
+            sheet.classList.add('open');
+        }
+
+        function closeSheet() {
+            sheet.classList.remove('open');
+            if(activePOI && markers[activePOI.id]) {
+                markers[activePOI.id].getElement().classList.remove('active');
+                markers[activePOI.id].setZIndexOffset(0);
+            }
+        }
+
+        // --- GUIDING LOGIC ---
+        function startGuiding() {
+            if (!activePOI || !userLoc) {
+                alert(userLoc ? "Select a place first." : "Waiting for GPS...");
+                return;
+            }
+
+            isGuiding = true;
+            closeSheet();
+
+            // Show HUD
+            navTargetName.innerText = activePOI.name;
+            navHud.classList.remove('hidden');
+            setTimeout(() => {
+                navHud.classList.remove('translate-y-[-20px]', 'opacity-0');
+            }, 50);
+
+            updateGuide();
+        }
+
+        function stopGuiding() {
+            isGuiding = false;
+            if (guideLine) map.removeLayer(guideLine);
+            
+            navHud.classList.add('translate-y-[-20px]', 'opacity-0');
+            setTimeout(() => navHud.classList.add('hidden'), 300);
+            
+            // Pan back to see whole village
+            if(userLoc) map.flyTo([userLoc.lat, userLoc.lng], 17);
+        }
+
+        function updateGuide() {
+            if (!isGuiding || !userLoc || !activePOI) return;
+
+            // Update distance
+            const dist = Math.round(getDistance(userLoc.lat, userLoc.lng, activePOI.lat, activePOI.lng));
+            navDistance.innerText = dist > 1000 ? `${(dist/1000).toFixed(1)} km` : `${dist} m`;
+
+            // Auto-stop if close
+            if(dist < 15) {
+                stopGuiding();
+                alert(`You have arrived at ${activePOI.name}!`);
+                openSheet(activePOI);
+                return;
+            }
+
+            // Draw/Update Line
+            const latlngs = [
+                [userLoc.lat, userLoc.lng],
+                [activePOI.lat, activePOI.lng]
+            ];
+
+            if (guideLine) {
+                guideLine.setLatLngs(latlngs);
+            } else {
+                guideLine = L.polyline(latlngs, {
+                    color: '#3b82f6',
+                    weight: 5,
+                    dashArray: '10, 10',
+                    opacity: 0.8
+                }).addTo(map);
+            }
+
+            // Keep both in view
+            const bounds = L.latLngBounds(latlngs);
+            map.fitBounds(bounds, { padding: [50, 50], animate: true, maxZoom: 18 });
+        }
+
+        // --- GPS TRACKING ---
+        function startTracking() {
+            if (!("geolocation" in navigator)) {
+                statusChip.innerText = "GPS Not Supported";
+                statusChip.className = "inline-block mt-2 bg-red-500 text-white px-4 py-2 rounded-full text-xs font-semibold shadow-md";
+                return;
+            }
+
+            navigator.geolocation.watchPosition(
+                (pos) => {
+                    const lat = pos.coords.latitude;
+                    const lng = pos.coords.longitude;
+                    userLoc = { lat, lng };
+
+                    // First fix
+                    if (!userMarker) {
+                        const icon = L.divIcon({ className: 'user-marker', iconSize: [24,24], iconAnchor: [12,12] });
+                        userMarker = L.marker([lat, lng], { icon, zIndexOffset: 1000 }).addTo(map);
+                        
+                        // Check if they are actually in Lacock (within ~5km)
+                        const distToLacock = getDistance(lat, lng, LACOCK_CENTER[0], LACOCK_CENTER[1]);
+                        if (distToLacock > 5000) {
+                            statusChip.innerText = `You are ${(distToLacock/1000).toFixed(1)}km from Lacock!`;
+                            statusChip.className = "inline-block mt-2 bg-purple-600/90 text-white px-4 py-2 rounded-full text-xs font-semibold shadow-md backdrop-blur-sm";
+                            // Don't pan to them, keep map on Lacock so they can explore virtually
+                        } else {
+                            statusChip.innerText = "GPS Active - In Lacock";
+                            statusChip.className = "inline-block mt-2 bg-green-500/90 text-white px-4 py-2 rounded-full text-xs font-semibold shadow-md backdrop-blur-sm";
+                            map.setView([lat, lng], 17);
+                        }
+                    } else {
+                        userMarker.setLatLng([lat, lng]);
+                    }
+
+                    if (isGuiding) updateGuide();
+                },
+                (err) => {
+                    statusChip.innerText = "Location access denied";
+                    statusChip.className = "inline-block mt-2 bg-red-500 text-white px-4 py-2 rounded-full text-xs font-semibold shadow-md";
+                },
+                { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
+            );
+        }
+
+        // Haversine formula for distance
+        function getDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371e3; 
+            const φ1 = lat1 * Math.PI/180; 
+            const φ2 = lat2 * Math.PI/180;
+            const Δφ = (lat2-lat1) * Math.PI/180;
+            const Δλ = (lon2-lon1) * Math.PI/180;
+            const a = Math.sin(Δφ/2) * Math.sin(Δφ/2) + Math.cos(φ1) * Math.cos(φ2) * Math.sin(Δλ/2) * Math.sin(Δλ/2);
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a)); 
+        }
+
+        window.onload = init;
+    </script>
+</body>
+</html>
+
+
